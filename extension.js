@@ -868,6 +868,7 @@ class JcodeChatProvider {
     this.modelCatalog = { models: this.getModelList(), routes: [], providers: [], currentProvider: undefined };
     this.runtimeState = this.loadRuntimeState(this.context.workspaceState.get(CHAT_SESSION_KEY));
     this.disposed = false;
+    this.usageRefreshTimer = undefined;
     this.nextTurnId = 1;
     this.activeTurnId = undefined;
     this.postChain = Promise.resolve();
@@ -904,6 +905,7 @@ class JcodeChatProvider {
           this.postBootstrap();
           this.post({ type: "envSource", path: loadJcodeEnv().path, mode: vscode.workspace.getConfiguration("jcode").get("envSource", "auto") });
           void this.refreshProviderUsage();
+          if (!this.usageRefreshTimer) this.usageRefreshTimer = setInterval(() => void this.refreshProviderUsage(), 30000);
           await this.taskManager.initialize();
           log("bootstrap posted");
           void this.queueSessionTransition(() => this.restoreChat());
@@ -987,6 +989,10 @@ class JcodeChatProvider {
     webviewView.onDidDispose(() => {
       messageSubscription.dispose();
       void this.cancel();
+      if (this.usageRefreshTimer) {
+        clearInterval(this.usageRefreshTimer);
+        this.usageRefreshTimer = undefined;
+      }
       if (this.view === webviewView) {
         this.view = undefined;
       }
