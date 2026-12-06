@@ -975,7 +975,7 @@
         break;
       case "options":
         if (data.model !== undefined) {
-          applyModelState(availableModels, data.model);
+          applyModelState(availableModels, data.model, data.provider);
         }
         if (data.effort !== undefined) {
           effortSelect.value = data.effort;
