@@ -1681,6 +1681,15 @@ class JcodeChatProvider {
     }
     this.modelWatcher = (event) => {
       if (event.session_id === this.sessionId && event.model) {
+        const savedRequest = this.getSelectedModelRequest();
+        const savedProvider = String(savedRequest || "").split(":", 1)[0].toLowerCase();
+        const eventProvider = String(event.provider || "").toLowerCase();
+        const routeMismatch = savedRequest
+          && savedRequest !== event.model
+          && savedProvider
+          && eventProvider
+          && !eventProvider.includes(savedProvider.replace("-oauth", ""));
+        if (routeMismatch) return;
         const changedRoute = event.model !== this.getSelectedModel()
           || (event.provider && this.modelCatalog.currentProvider && event.provider !== this.modelCatalog.currentProvider);
         void this.context.workspaceState.update(CHAT_MODEL_KEY, event.model);
