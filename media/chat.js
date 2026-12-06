@@ -893,6 +893,10 @@
   document.getElementById("env-settings").addEventListener("click", function () {
     vscode.postMessage({ type: "envSettings" });
   });
+  document.getElementById("env-sessions").addEventListener("click", function () {
+    vscode.postMessage({ type: "envSessions" });
+  });
+
   document.getElementById("attach").addEventListener("click", function () {
     vscode.postMessage({ type: "chooseAttachments" });
   });

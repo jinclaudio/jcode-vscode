@@ -944,9 +944,10 @@ class JcodeChatProvider {
         case "chooseModel":
           await this.showModelPicker();
           break;
-        case "envSettings":
-          await this.configureEnvSource();
+        case "envSessions":
+          await this.showCredentialFiles();
           break;
+
 
         case "effort":
           await this.setSelectedEffort(message.effort);
@@ -1093,6 +1094,22 @@ class JcodeChatProvider {
     this.post({ type: "runtimeState", state: this.runtimeState });
   }
 
+  async showCredentialFiles() {
+    const home = os.homedir();
+    const candidates = [
+      path.join(home, ".jcode", "openai-auth.json"),
+      path.join(home, ".jcode", "sessions"),
+      path.join(home, ".config", "jcode"),
+      path.join(home, ".config", "github-copilot", "hosts.json"),
+      loadJcodeEnv().path,
+    ].filter(Boolean);
+    const rows = candidates.map((file) => ({ file, exists: fs.existsSync(file) })).map((item) => ({
+      label: `${item.exists ? "$(check)" : "$(circle-slash)"} ${item.file}`,
+      description: item.exists ? "Found · values hidden" : "Not found",
+      detail: item.file.includes("sessions") ? "Jcode session directory" : "Credential/configuration path",
+    }));
+    await vscode.window.showQuickPick(rows, { title: "Jcode credential and session files", placeHolder: "Paths only. Secret values are never displayed." });
+  }
   async configureEnvSource() {
     const config = vscode.workspace.getConfiguration("jcode");
     const defaultPath = envFilePath(config.get("defaultEnvPath", "~/.config/jcode/.env"));
@@ -2592,6 +2609,7 @@ function getChatHtml(webview, context) {
       <div class="brand"><span class="brand-mark">J</span><span class="brand-copy"><button id="sessions-toggle" class="session-current" type="button" aria-label="Switch conversation" aria-expanded="false"><span id="session-name">New conversation</span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button><small id="session-status">Connecting…</small></span></div>
       <div class="top-actions">
         <button id="env-settings" class="icon-btn" title="Configure API key environment file" aria-label="Configure environment file"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="M6 6h12M6 18h12"/></svg></button>
+        <button id="env-sessions" class="icon-btn" title="Show credential and session files" aria-label="Show credential files"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h6M8 17h4"/></svg></button>
         <button id="providers" class="icon-btn" title="Switch provider/model or add a login" aria-label="Manage providers"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><path d="M10.2 10.2 21 21m-3-3 2-2m-5-1 2-2M5 15v-1a3 3 0 0 1 3-3h1"/></svg></button>
         <button id="tasks-toggle" class="icon-btn task-toggle" title="Parallel tasks" aria-label="Parallel tasks"><svg viewBox="0 0 24 24"><path d="M4 6h6M4 12h10M4 18h8M17 5v6M14 8h6"/></svg><span id="task-badge" class="task-badge"></span></button>
         <button id="terminal" class="icon-btn" title="Open terminal agent" aria-label="Open terminal agent"><svg viewBox="0 0 24 24"><path d="m5 7 4 4-4 4M11 17h7"/></svg></button>
