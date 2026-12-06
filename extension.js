@@ -57,8 +57,8 @@ const DEFAULT_MODELS = [
 const PINNED_MODEL_ORDER = [
   "gemini-3.5-flash-lite",
   "gemini-3.5-flash",
-  "gpt-5.4-mini",
-  "claude-sonnet-4-6",
+  "gpt-5.6-luna",
+  "gpt-5.6-pro",
   "llama-3.3-70b-versatile",
 ];
 const PINNED_PROVIDER_ORDER = ["Gemini", "OpenAI", "Anthropic", "Groq", "Copilot"];
@@ -1428,7 +1428,7 @@ class JcodeChatProvider {
       await this.context.workspaceState.update(CHAT_MODEL_KEY, displayValue);
       await this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, value === displayValue ? undefined : value);
       this.modelCatalog.currentProvider = provider || this.modelCatalog.currentProvider;
-      this.post({ type: "options", model: displayValue, provider: routeDisplayName(this.modelCatalog.routes, displayValue, this.modelCatalog.currentProvider) });
+      this.post({ type: "options", model: displayValue, provider: provider || routeDisplayName(this.modelCatalog.routes, displayValue, this.modelCatalog.currentProvider) });
       return true;
     } catch (error) {
       this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
@@ -1600,7 +1600,7 @@ class JcodeChatProvider {
       selection,
       models: models.length > 0 ? models : this.getModelList(),
       model: current || this.getSelectedModel() || "",
-      provider: routeDisplayName(routes, current, currentProvider),
+      provider: currentProvider || routeDisplayName(routes, current, currentProvider),
       effortLevels: EFFORT_LEVELS,
       effort: this.getSelectedEffort(),
       slashCommands: SLASH_COMMANDS.filter((command) => !command.hidden),
