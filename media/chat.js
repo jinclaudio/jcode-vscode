@@ -890,6 +890,9 @@
   document.getElementById("providers").addEventListener("click", function () {
     vscode.postMessage({ type: "manageProviders" });
   });
+  document.getElementById("env-settings").addEventListener("click", function () {
+    vscode.postMessage({ type: "envSettings" });
+  });
   document.getElementById("attach").addEventListener("click", function () {
     vscode.postMessage({ type: "chooseAttachments" });
   });
