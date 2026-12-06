@@ -1559,6 +1559,7 @@ class JcodeChatProvider {
         "restoring the Jcode session (bridge startup + handshake)",
       );
       log("ensureSession resolved");
+      await this.applySessionDefaults(client);
       sessionId = this.sessionId;
       try {
         ({ models, current } = await client.listModels(sessionId));
@@ -1574,6 +1575,9 @@ class JcodeChatProvider {
       } catch {
         routes = [];
       }
+      const savedModel = this.getSelectedModel();
+      const savedRequest = this.getSelectedModelRequest();
+      if (savedRequest) current = savedModel || current;
       this.modelCatalog = {
         models: models.length > 0 ? models : this.getModelList(),
         routes,
