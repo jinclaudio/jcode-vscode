@@ -130,7 +130,7 @@
     var entries = Array.from(merged.values());
     entries.forEach(function (item) {
       var percent = item.percent;
-      var displayPercent = percent === null ? "—" : percent + "%";
+      var displayPercent = percent === null ? (item.tracked ? Math.round(item.tracked / 1000) + "k tok" : "—") : percent + "%";
       var card = document.createElement("div");
       card.className = "provider-usage-card";
       var label = document.createElement("strong");
@@ -141,7 +141,7 @@
       var track = document.createElement("div");
       track.className = "provider-usage-track";
       var bar = document.createElement("i");
-      bar.style.width = percent + "%";
+      bar.style.width = percent === null ? "0%" : percent + "%";
       track.appendChild(bar);
       card.append(label, value, track);
       providerUsage.appendChild(card);

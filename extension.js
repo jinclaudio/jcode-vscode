@@ -2333,6 +2333,7 @@ class JcodeChatProvider {
                 output: event.output,
                 cacheReadInput: event.cache_read_input ?? event.cacheReadInput,
               },
+              provider,
               turnId,
             });
             break;
