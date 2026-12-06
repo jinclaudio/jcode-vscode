@@ -1099,13 +1099,15 @@ class JcodeChatProvider {
 
   async showCredentialFiles() {
     const home = os.homedir();
+    const jcodeConfigDir = path.join(home, ".config", "jcode");
+    const providerEnvFiles = fs.existsSync(jcodeConfigDir) ? fs.readdirSync(jcodeConfigDir).filter((name) => name.endsWith(".env")).map((name) => path.join(jcodeConfigDir, name)) : [];
+    const workspaceEnv = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ? path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, ".env") : null;
     const candidates = [
+      workspaceEnv,
       path.join(home, ".jcode", "openai-auth.json"),
-      path.join(home, ".jcode", "sessions"),
-      path.join(home, ".config", "jcode"),
       path.join(home, ".config", "github-copilot", "hosts.json"),
-      path.join(home, ".config", "jcode", "env"),
       envFilePath(vscode.workspace.getConfiguration("jcode").get("defaultEnvPath", "~/.config/jcode/.env")),
+      ...providerEnvFiles,
       loadJcodeEnv().path,
     ].filter(Boolean);
     const rows = candidates.map((file) => ({ file, exists: fs.existsSync(file) })).filter((item) => item.exists && fs.statSync(item.file).isFile()).map((item) => ({
