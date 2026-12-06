@@ -46,6 +46,7 @@ const DEFAULT_MODELS = [
   "gpt-5.4",
   "gpt-5.4-mini",
   "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
   "gemini-3.1-pro",
   "grok-4.6",
   "glm-5.2",
