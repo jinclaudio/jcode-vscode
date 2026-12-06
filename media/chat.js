@@ -106,17 +106,28 @@
     vscode.setState({ sessionId: currentSessionId, messages: items, providerUsage: usageByProvider });
   }
 
+  function canonicalProviderName(value) {
+    return String(value || "Provider").replace(/\s*\([^)]*\)/g, "").replace(/\s*@.*$/, "").replace(/^OpenAI.*$/i, "OpenAI").replace(/^Google Gemini.*$/i, "Gemini").replace(/^Gemini.*$/i, "Gemini").replace(/^GitHub Copilot.*$/i, "Copilot").replace(/^Groq.*$/i, "Groq");
+  }
+
   function renderProviderUsage() {
     if (!providerUsage) return;
     providerUsage.replaceChildren();
-    var entries = quotaProviders.length ? quotaProviders.map(function (item) {
+    var rawEntries = quotaProviders.length ? quotaProviders.map(function (item) {
       var limit = Array.isArray(item.limits) ? item.limits.find(function (entry) { return Number.isFinite(Number(entry.usage_percent)); }) : null;
-      var shortName = String(item.provider_name || "Provider").replace(/\s*\([^)]*\)/g, "").replace(/\s*@.*$/, "").replace(/^OpenAI.*$/i, "OpenAI").replace(/^Google Gemini.*$/i, "Gemini").replace(/^Gemini.*$/i, "Gemini").replace(/^GitHub Copilot.*$/i, "Copilot").replace(/^Groq.*$/i, "Groq");
-      return { name: shortName, percent: limit ? Math.round(Number(limit.usage_percent)) : null, detail: limit ? (limit.resets_at ? "resets " + new Date(limit.resets_at).toLocaleDateString() : "quota") : "No quota data" };
+      var name = canonicalProviderName(item.provider_name);
+      var tracked = Object.keys(usageByProvider).filter(function (key) { return canonicalProviderName(key) === name; }).reduce(function (sum, key) { return sum + (Number(usageByProvider[key]) || 0); }, 0);
+      return { name: name, percent: limit ? Math.round(Number(limit.usage_percent)) : null, tracked: tracked, detail: limit ? (limit.resets_at ? "resets " + new Date(limit.resets_at).toLocaleDateString() : "quota") : tracked ? "locally tracked tokens; provider quota unavailable" : "No quota data" };
     }) : Object.keys(usageByProvider).map(function (name) {
-      return { name: name, percent: Math.round(((Number(usageByProvider[name]) || 0) / Math.max(1, Object.keys(usageByProvider).reduce(function (sum, key) { return sum + (Number(usageByProvider[key]) || 0); }, 0))) * 100), detail: "tracked share" };
+      return { name: canonicalProviderName(name), percent: null, tracked: Number(usageByProvider[name]) || 0, detail: "locally tracked tokens" };
     });
-    entries = entries.filter(function (item) { return item.percent !== null || item.detail; });
+    var merged = new Map();
+    rawEntries.forEach(function (item) {
+      var existing = merged.get(item.name);
+      if (!existing || (existing.percent === null && item.percent !== null)) merged.set(item.name, item);
+      else if (item.tracked > existing.tracked) existing.tracked = item.tracked;
+    });
+    var entries = Array.from(merged.values());
     entries.forEach(function (item) {
       var percent = item.percent;
       var displayPercent = percent === null ? "—" : percent + "%";
