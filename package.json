@@ -2,7 +2,7 @@
   "name": "jcode-vscode",
   "displayName": "Jcode",
   "description": "Full Jcode agent wrapper: sidebar chat, editor context, session management, and slash commands over the official jcode SDK (api-bridge).",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "publisher": "claudioj",
   "license": "MIT",
   "repository": {
@@ -37,6 +37,10 @@
       {
         "command": "jcode.diagnose",
         "title": "Jcode: Run Connection Diagnostics"
+      },
+      {
+        "command": "jcode.manageProviders",
+        "title": "Jcode: Switch Provider or Add Login"
       },
       {
         "command": "jcode.openTerminal",
@@ -101,6 +105,9 @@
           "command": "jcode.diagnose"
         },
         {
+          "command": "jcode.manageProviders"
+        },
+        {
           "command": "jcode.openTerminal"
         },
         {
@@ -129,6 +136,18 @@
           "type": "string",
           "default": "jcode",
           "description": "Path to the Jcode executable."
+        },
+        "jcode.envSource": {
+          "type": "string",
+          "enum": ["auto", "local", "default"],
+          "enumDescriptions": ["Use workspace .env when present, otherwise default env.", "Use only the current workspace .env.", "Use only the default env file."],
+          "default": "auto",
+          "description": "Which API-key environment file Jcode should load."
+        },
+        "jcode.defaultEnvPath": {
+          "type": "string",
+          "default": "~/.config/jcode/.env",
+          "description": "Fallback environment file path for Jcode API keys."
         },
         "jcode.launchArguments": {
           "type": "array",

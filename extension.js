@@ -370,6 +370,27 @@ function watchClientLiveness(client) {
   });
 }
 
+function envFilePath(value) {
+  return String(value || "").replace(/^~(?=\/|$)/, os.homedir());
+}
+
+function loadJcodeEnv() {
+  const config = vscode.workspace.getConfiguration("jcode");
+  const source = config.get("envSource", "auto");
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const localPath = root ? path.join(root, ".env") : undefined;
+  const defaultPath = envFilePath(config.get("defaultEnvPath", "~/.config/jcode/.env"));
+  const candidates = source === "local" ? [localPath] : source === "default" ? [defaultPath] : [localPath, defaultPath];
+  const selected = candidates.find((file) => file && fs.existsSync(file));
+  const values = {};
+  if (selected) {
+    for (const line of fs.readFileSync(selected, "utf8").split(/\r?\n/)) {
+      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?([^"'\\r\\n]*)["']?\s*$/);
+      if (match) values[match[1]] = match[2];
+    }
+  }
+  return { path: selected || null, env: { ...process.env, ...values } };
+}
 function spawnBridge(apiSocket) {
   if (bridgeProcess && bridgeProcess.exitCode === null && bridgeProcess.signalCode === null) {
     return;
@@ -386,7 +407,7 @@ function spawnBridge(apiSocket) {
     const child = spawn(executable, args, {
       detached: true,
       stdio: ["ignore", "ignore", "pipe"],
-      env: { ...process.env },
+      env: loadJcodeEnv().env,
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
@@ -881,6 +902,8 @@ class JcodeChatProvider {
             await this.context.workspaceState.update(CHAT_SESSION_KEY, undefined);
           }
           this.postBootstrap();
+          this.post({ type: "envSource", path: loadJcodeEnv().path, mode: vscode.workspace.getConfiguration("jcode").get("envSource", "auto") });
+          void this.refreshProviderUsage();
           await this.taskManager.initialize();
           log("bootstrap posted");
           void this.queueSessionTransition(() => this.restoreChat());
@@ -1063,6 +1086,16 @@ class JcodeChatProvider {
     this.post({ type: "runtimeState", state: this.runtimeState });
   }
 
+  async refreshProviderUsage() {
+    try {
+      const config = vscode.workspace.getConfiguration("jcode");
+      const executable = resolveJcodeExecutable(config.get("executablePath", "jcode"));
+      const parsed = JSON.parse(await runJcodeCli(executable, ["usage", "--json"]));
+      this.post({ type: "providerQuota", providers: Array.isArray(parsed.providers) ? parsed.providers : [] });
+    } catch (error) {
+      log(`provider usage refresh failed: ${errorMessage(error)}`);
+    }
+  }
   updateRuntimeTodos(payload) {
     if (!payload || typeof payload !== "object") return;
     if (Array.isArray(payload.todos)) {
@@ -2573,7 +2606,6 @@ function getChatHtml(webview, context) {
       <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands"></div>
       <section id="runtime-popover" class="runtime-popover" aria-label="Jcode agent status details" hidden>
         <div class="runtime-heading"><span id="runtime-title">Agent status</span><span id="todo-summary" class="runtime-summary" data-runtime-content="todo"></span></div>
-        <div id="provider-usage" class="provider-usage" aria-label="Local token usage by provider"></div>
         <div class="runtime-metrics">
           <div class="runtime-metric" data-runtime-content="confidence" title="Aggregate todo confidence"><div class="metric-label"><span>Confidence</span><strong id="confidence-value">—</strong></div><div class="metric-track"><i id="confidence-bar"></i></div></div>
           <div class="runtime-metric" data-runtime-content="cache" title="Session KV cache read hit rate"><div class="metric-label"><span>KV cache</span><strong id="cache-value">—</strong></div><div class="metric-track"><i id="cache-bar"></i></div></div>
@@ -2581,6 +2613,8 @@ function getChatHtml(webview, context) {
         </div>
         <div id="todo-list" class="todo-list" data-runtime-content="todo"></div>
       </section>
+      <div id="provider-usage" class="provider-usage" aria-label="Local token usage by provider"></div>
+      <div id="env-source" class="env-source" aria-live="polite"></div>
       <div id="selection" class="selection-chip" title=""><span>⌁</span><span id="selection-label"></span></div>
       <div class="composer">
         <div id="attachments" class="pending-attachments"></div>

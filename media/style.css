@@ -99,12 +99,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border-bottom: 1px solid var(--vscode-panel-border);
   background: color-mix(in srgb, var(--vscode-sideBar-background) 82%, var(--vscode-editorWidget-background));
 }
-.provider-usage { display: flex; gap: 8px; overflow-x: auto; padding: 6px 0 10px; border-bottom: 1px solid var(--vscode-widget-border); }
-.provider-usage-card { flex: 0 0 108px; min-width: 108px; padding: 7px 8px; border: 1px solid var(--vscode-widget-border); border-radius: 6px; background: var(--vscode-textCodeBlock-background); }
-.provider-usage-card strong, .provider-usage-card span { display: inline-block; font-size: 10px; }
-.provider-usage-card span { float: right; color: var(--vscode-textLink-foreground); font-weight: 700; }
-.provider-usage-track i { display: block; height: 100%; border-radius: inherit; background: var(--vscode-textLink-foreground); }
-.provider-usage-track { clear: both; height: 4px; margin-top: 7px; border-radius: 4px; background: var(--vscode-progressBar-background); overflow: hidden; }
+.env-source { padding: 0 2px 2px; color: var(--vscode-descriptionForeground); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.provider-usage { display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 2px 0 3px; min-height: 18px; }
+.provider-usage-card { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--vscode-widget-border); border-radius: 10px; background: var(--vscode-textCodeBlock-background); white-space: nowrap; }
+.provider-usage-card strong, .provider-usage-card span { font-size: 10px; line-height: 14px; }
+.provider-usage-card span { color: var(--vscode-textLink-foreground); font-weight: 700; }
+.provider-usage-track { display: none; }
 .task-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .task-panel-header > div { display: flex; flex-direction: column; min-width: 0; }
 .task-panel-header strong { font-size: 12px; }

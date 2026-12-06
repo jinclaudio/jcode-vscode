@@ -31,6 +31,7 @@
   var cacheIndicator = document.getElementById("cache-indicator");
   var contextIndicator = document.getElementById("context-indicator");
   var providerUsage = document.getElementById("provider-usage");
+  var envSource = document.getElementById("env-source");
   var todoCount = document.getElementById("todo-count");
   var todoSummary = document.getElementById("todo-summary");
   var todoList = document.getElementById("todo-list");
@@ -63,6 +64,7 @@
   var selectedProvider = "";
   var availableModels = [];
   var usageByProvider = (saved.providerUsage && typeof saved.providerUsage === "object") ? saved.providerUsage : {};
+  var quotaProviders = [];
 
   renderProviderUsage();
 
@@ -107,22 +109,24 @@
   function renderProviderUsage() {
     if (!providerUsage) return;
     providerUsage.replaceChildren();
-    var entries = Object.keys(usageByProvider).map(function (name) {
-      return { name: name, tokens: Number(usageByProvider[name]) || 0 };
-    }).filter(function (item) { return item.tokens > 0; }).sort(function (a, b) { return b.tokens - a.tokens; });
-    var total = entries.reduce(function (sum, item) { return sum + item.tokens; }, 0);
-    if (!total) {
-      providerUsage.textContent = "No usage recorded yet";
-      return;
-    }
+    var entries = quotaProviders.length ? quotaProviders.map(function (item) {
+      var limit = Array.isArray(item.limits) ? item.limits.find(function (entry) { return Number.isFinite(Number(entry.usage_percent)); }) : null;
+      var shortName = String(item.provider_name || "Provider").replace(/\s*\([^)]*\)/g, "").replace(/\s*@.*$/, "").replace(/^OpenAI.*$/i, "OpenAI").replace(/^Google Gemini.*$/i, "Gemini").replace(/^Gemini.*$/i, "Gemini").replace(/^GitHub Copilot.*$/i, "Copilot").replace(/^Groq.*$/i, "Groq");
+      return { name: shortName, percent: limit ? Math.round(Number(limit.usage_percent)) : null, detail: limit ? (limit.resets_at ? "resets " + new Date(limit.resets_at).toLocaleDateString() : "quota") : "No quota data" };
+    }) : Object.keys(usageByProvider).map(function (name) {
+      return { name: name, percent: Math.round(((Number(usageByProvider[name]) || 0) / Math.max(1, Object.keys(usageByProvider).reduce(function (sum, key) { return sum + (Number(usageByProvider[key]) || 0); }, 0))) * 100), detail: "tracked share" };
+    });
+    entries = entries.filter(function (item) { return item.percent !== null || item.detail; });
     entries.forEach(function (item) {
-      var percent = Math.round((item.tokens / total) * 100);
+      var percent = item.percent;
+      var displayPercent = percent === null ? "—" : percent + "%";
       var card = document.createElement("div");
       card.className = "provider-usage-card";
       var label = document.createElement("strong");
       label.textContent = item.name;
       var value = document.createElement("span");
-      value.textContent = percent + "%";
+      value.textContent = displayPercent;
+      card.title = item.detail || "";
       var track = document.createElement("div");
       track.className = "provider-usage-track";
       var bar = document.createElement("i");
@@ -1023,9 +1027,17 @@
           appendToolCall(data.name, data.detail || "", Boolean(data.error), data.turnId);
         }
         break;
-      case "usage":
-        if (data.usage) {
-          var usageTokens = (Number(data.usage.input) || 0) + (Number(data.usage.output) || 0);
+          case "envSource":
+            if (envSource) envSource.textContent = "env: " + (data.path || "none") + " [" + (data.mode || "auto") + "]";
+            break;
+
+          case "providerQuota":
+            quotaProviders = Array.isArray(data.providers) ? data.providers : [];
+            renderProviderUsage();
+            break;
+          case "usage":
+            if (data.usage) {
+              var usageTokens = (Number(data.usage.input) || 0) + (Number(data.usage.output) || 0);
           var usageProvider = String(data.provider || selectedProvider || "Unknown");
           if (usageTokens > 0) {
             usageByProvider[usageProvider] = (Number(usageByProvider[usageProvider]) || 0) + usageTokens;
