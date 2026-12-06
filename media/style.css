@@ -569,7 +569,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 0;
 }
 .model-picker-button:disabled { opacity: 0.45; cursor: default; }
-.effort-select { min-width: 0; max-width: 82px; padding: 0 3px; }
+.effort-select { min-width: 0; max-width: 82px; padding: 0 18px 0 7px; color: var(--vscode-dropdown-foreground); background-color: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border)); appearance: auto; }
+.effort-select option { color: var(--vscode-dropdown-foreground); background-color: var(--vscode-dropdown-background); }
 .send-btn {
   display: grid; place-items: center;
   flex: 0 0 27px;
