@@ -67,13 +67,20 @@ commands for asking, explaining, and fixing code.
 - The Chat page has a VS Code native Quick Pick populated from Jcode's live
   `getRuntimeInfo().providers/routes` catalog and grouped by the actual route
   provider. Duplicate model names remain separate when they use different auth or
-  API routes, unavailable routes are labelled, and selection sends Jcode's exact
+  API routes; each choice and the active model chip show the provider, route type,
+  and model. Unresolved model names are disabled when a live route catalog exists,
+  and selection sends Jcode's exact
   routed model spec (`claude-api:`, `openai-oauth:`, OpenRouter `@provider`, or an
   OpenAI-compatible profile) instead of an inferred model name. A reasoning-effort
   selector supports `none` … `max`, subject to what the provider accepts. Choices
   persist per workspace and are applied through the Jcode SDK (`listModels` /
   `getRuntimeInfo` / `setModel` / `setReasoningEffort`), and to the terminal agent
   through `-m` and the reasoning-effort environment variables.
+- The provider key button and `Jcode: Switch Provider or Add Login` open a unified
+  provider menu. Signed-in routes switch directly; API-key providers use a masked
+  input and the SDK's secure Jcode credential store, while OAuth providers launch
+  `jcode login --provider …` in a terminal. Credentials stay in Jcode's store, and
+  the extension only reads redacted auth status.
 - Select code and press `Ctrl+Shift+J` (`Cmd+Shift+J` on macOS) to attach it and focus Chat.
 - The editor context menu includes ask, explain, and fix commands.
 - Multiple selections are supported.

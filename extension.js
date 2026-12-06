@@ -46,6 +46,7 @@ const DEFAULT_MODELS = [
   "gpt-5.4",
   "gpt-5.4-mini",
   "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
   "gemini-3.1-pro",
   "grok-4.6",
   "glm-5.2",
@@ -53,6 +54,14 @@ const DEFAULT_MODELS = [
   "qwen3.6-plus",
   "minimax-m3",
 ];
+const PINNED_MODEL_ORDER = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gpt-5.6-luna",
+  "gpt-5.6-pro",
+  "llama-3.3-70b-versatile",
+];
+const PINNED_PROVIDER_ORDER = ["Gemini", "OpenAI", "Anthropic", "Groq", "Copilot"];
 const CLIENT_NAME = "jcode-vscode/0.10.1";
 const BRIDGE_CONNECT_TIMEOUT_MS = 15000;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -121,6 +130,7 @@ const SLASH_COMMANDS = [
   { name: "/model-status", usage: "/model-status", description: "Alias for /provider-test-coverage", tier: "cli", cli: ["provider-test-coverage"], hidden: true },
   { name: "/refresh-model-list", usage: "/refresh-model-list", description: "Refresh provider model catalogs", tier: "cli", cli: ["model", "list"] },
   { name: "/auth", usage: "/auth", description: "Show authentication status", tier: "cli", cli: ["auth"] },
+  { name: "/providers", usage: "/providers", description: "Switch provider/model or add a provider login", tier: "native" },
   { name: "/login", usage: "/login", description: "Login to a provider (opens in terminal)", tier: "terminal", command: "/login" },
   { name: "/logout", usage: "/logout", description: "Log out of a provider (opens in terminal)", tier: "terminal", command: "/logout" },
   { name: "/account", usage: "/account", description: "Open the combined account picker (terminal)", tier: "terminal", command: "/account" },
@@ -369,6 +379,27 @@ function watchClientLiveness(client) {
   });
 }
 
+function envFilePath(value) {
+  return String(value || "").replace(/^~(?=\/|$)/, os.homedir());
+}
+
+function loadJcodeEnv() {
+  const config = vscode.workspace.getConfiguration("jcode");
+  const source = config.get("envSource", "auto");
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const localPath = root ? path.join(root, ".env") : undefined;
+  const defaultPath = envFilePath(config.get("defaultEnvPath", "~/.config/jcode/.env"));
+  const candidates = source === "local" ? [localPath] : source === "default" ? [defaultPath] : [localPath, defaultPath];
+  const selected = candidates.find((file) => file && fs.existsSync(file));
+  const values = {};
+  if (selected) {
+    for (const line of fs.readFileSync(selected, "utf8").split(/\r?\n/)) {
+      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']?([^"'\\r\\n]*)["']?\s*$/);
+      if (match) values[match[1]] = match[2];
+    }
+  }
+  return { path: selected || null, env: { ...process.env, ...values } };
+}
 function spawnBridge(apiSocket) {
   if (bridgeProcess && bridgeProcess.exitCode === null && bridgeProcess.signalCode === null) {
     return;
@@ -385,7 +416,7 @@ function spawnBridge(apiSocket) {
     const child = spawn(executable, args, {
       detached: true,
       stdio: ["ignore", "ignore", "pipe"],
-      env: { ...process.env },
+      env: loadJcodeEnv().env,
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
@@ -444,6 +475,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("jcode.open", () => chatProvider.focus()),
     vscode.commands.registerCommand("jcode.diagnose", () => runDiagnostics(context)),
+    vscode.commands.registerCommand("jcode.manageProviders", () => chatProvider.manageProviders()),
     vscode.commands.registerCommand("jcode.openTerminal", () => openJcodeTerminal(context)),
     vscode.commands.registerCommand("jcode.askSelection", () =>
       chatProvider.stageCurrentSelection(),
@@ -631,13 +663,17 @@ function inferredModelProvider(model) {
 function routeModelSpec(route) {
   const model = String(route?.model || "").trim();
   const method = String(route?.api_method || "").trim().toLowerCase();
+  // Jcode annotates account-scoped routes with `@<account>` (for example,
+  // `openai-oauth@openai-otter`). The account suffix is display/route metadata;
+  // the model selector prefix still uses the canonical api_method.
+  const canonicalMethod = method.split("@", 1)[0];
   if (!model) return "";
-  if (method === "claude-oauth") return `claude-oauth:${model}`;
-  if (["claude-api", "anthropic-api", "anthropic-api-key", "claude-api-key"].includes(method)) {
+  if (canonicalMethod === "claude-oauth") return `claude-oauth:${model}`;
+  if (["claude-api", "anthropic-api", "anthropic-api-key", "claude-api-key"].includes(canonicalMethod)) {
     return `claude-api:${model}`;
   }
-  if (["openai", "openai-oauth"].includes(method)) return `openai-oauth:${model}`;
-  if (["openai-api", "openai-api-key", "openai-key", "openai-apikey"].includes(method)) {
+  if (["openai", "openai-oauth"].includes(canonicalMethod)) return `openai-oauth:${model}`;
+  if (["openai-api", "openai-api-key", "openai-key", "openai-apikey"].includes(canonicalMethod)) {
     return `openai-api:${model}`;
   }
   if (method.startsWith("openai-compatible:")) {
@@ -658,6 +694,21 @@ function routeModelSpec(route) {
       : `${catalogModel}@${provider}`;
   }
   return model;
+}
+
+function routeDisplayName(routes, model, provider) {
+  const route = (routes || []).find((item) => item.model === model
+    && (!provider || String(item.provider).toLowerCase() === String(provider).toLowerCase()));
+  if (!route) return provider || "";
+  return [route.provider, route.api_method].filter(Boolean).join(" · ");
+}
+
+function modelSwitchErrorText(error) {
+  const message = errorMessage(error);
+  if (/OPENROUTER_API_KEY not found/i.test(message)) {
+    return `Could not switch model: this selection resolved to OpenRouter, but no OpenRouter key is configured. Choose the same model under its direct provider route (for example, OpenAI OAuth) or configure OpenRouter. Details: ${message}`;
+  }
+  return `Could not switch model: ${message}`;
 }
 
 function buildModelQuickPickItems(models, routes, current, currentProvider, providers = []) {
@@ -683,10 +734,17 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
   for (const route of validRoutes) ensureGroup(route.provider).push(route);
 
   const routedModels = new Set(validRoutes.map((route) => route.model));
+  const hasRouteCatalog = validRoutes.length > 0;
   for (const model of names) {
     if (routedModels.has(model)) continue;
     const provider = model === current && currentProvider ? currentProvider : inferredModelProvider(model);
-    ensureGroup(provider).push({ model, provider, available: true, inferred: true });
+    ensureGroup(provider).push({
+      model,
+      provider,
+      available: !hasRouteCatalog,
+      inferred: true,
+      detail: hasRouteCatalog ? "No provider route found; refresh the model list" : "Provider route unavailable while offline",
+    });
   }
 
   const items = [
@@ -699,7 +757,17 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
       picked: !current,
     },
   ];
+  const pinnedRank = (model) => {
+    const index = PINNED_MODEL_ORDER.indexOf(String(model || "").toLowerCase());
+    return index < 0 ? PINNED_MODEL_ORDER.length : index;
+  };
+  const providerRank = (provider) => {
+    const index = PINNED_PROVIDER_ORDER.findIndex((name) => name.toLowerCase() === String(provider || "").toLowerCase());
+    return index < 0 ? PINNED_PROVIDER_ORDER.length : index;
+  };
   const providerOrder = Array.from(groups.keys()).sort((a, b) => {
+    const rankDifference = providerRank(a) - providerRank(b);
+    if (rankDifference !== 0) return rankDifference;
     if (a === currentProvider) return -1;
     if (b === currentProvider) return 1;
     return a.localeCompare(b);
@@ -707,6 +775,8 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
   for (const provider of providerOrder) {
     items.push({ label: provider, kind: vscode.QuickPickItemKind.Separator });
     const providerRoutes = groups.get(provider).sort((a, b) => {
+      const rankDifference = pinnedRank(a.model) - pinnedRank(b.model);
+      if (rankDifference !== 0) return rankDifference;
       if (a.available !== b.available) return a.available === false ? 1 : -1;
       return String(a.model).localeCompare(String(b.model)) || String(a.api_method || "").localeCompare(String(b.api_method || ""));
     });
@@ -714,13 +784,15 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
       const model = route.model;
       const spec = route.inferred ? model : routeModelSpec(route);
       const isCurrent = model === current && (!currentProvider || provider.toLowerCase() === String(currentProvider).toLowerCase());
-      const unavailable = route.available === false;
+      const unresolved = route.inferred && hasRouteCatalog;
+      const unavailable = route.available === false || unresolved;
       const description = [isCurrent ? "Current" : "", unavailable ? "Unavailable" : ""].filter(Boolean).join(" · ") || undefined;
-      const routeDetail = [route.api_method, route.detail].filter(Boolean).join(" · ");
+      const routeMethod = route.api_method ? String(route.api_method) : (route.inferred ? "unresolved" : "unknown route");
+      const routeDetail = [`Provider: ${provider}`, `Route: ${routeMethod}`, route.detail].filter(Boolean).join(" · ");
       items.push({
-        label: model,
+        label: `${model}  ·  ${provider}`,
         description,
-        detail: routeDetail || provider,
+        detail: routeDetail,
         model: unavailable ? undefined : spec,
         displayModel: model,
         provider,
@@ -817,6 +889,7 @@ class JcodeChatProvider {
     this.modelCatalog = { models: this.getModelList(), routes: [], providers: [], currentProvider: undefined };
     this.runtimeState = this.loadRuntimeState(this.context.workspaceState.get(CHAT_SESSION_KEY));
     this.disposed = false;
+    this.usageRefreshTimer = undefined;
     this.nextTurnId = 1;
     this.activeTurnId = undefined;
     this.postChain = Promise.resolve();
@@ -851,6 +924,9 @@ class JcodeChatProvider {
             await this.context.workspaceState.update(CHAT_SESSION_KEY, undefined);
           }
           this.postBootstrap();
+          this.post({ type: "envSource", path: loadJcodeEnv().path, mode: vscode.workspace.getConfiguration("jcode").get("envSource", "auto") });
+          void this.refreshProviderUsage();
+          if (!this.usageRefreshTimer) this.usageRefreshTimer = setInterval(() => void this.refreshProviderUsage(), 30000);
           await this.taskManager.initialize();
           log("bootstrap posted");
           void this.queueSessionTransition(() => this.restoreChat());
@@ -889,6 +965,14 @@ class JcodeChatProvider {
         case "chooseModel":
           await this.showModelPicker();
           break;
+        case "envSettings":
+          await this.configureEnvSource();
+          break;
+        case "envSessions":
+          await this.showCredentialFiles();
+          break;
+
+
         case "effort":
           await this.setSelectedEffort(message.effort);
           break;
@@ -931,6 +1015,10 @@ class JcodeChatProvider {
     webviewView.onDidDispose(() => {
       messageSubscription.dispose();
       void this.cancel();
+      if (this.usageRefreshTimer) {
+        clearInterval(this.usageRefreshTimer);
+        this.usageRefreshTimer = undefined;
+      }
       if (this.view === webviewView) {
         this.view = undefined;
       }
@@ -1030,6 +1118,64 @@ class JcodeChatProvider {
     this.post({ type: "runtimeState", state: this.runtimeState });
   }
 
+  async showCredentialFiles() {
+    const home = os.homedir();
+    const jcodeConfigDir = path.join(home, ".config", "jcode");
+    const providerEnvFiles = fs.existsSync(jcodeConfigDir) ? fs.readdirSync(jcodeConfigDir).filter((name) => name.endsWith(".env")).map((name) => path.join(jcodeConfigDir, name)) : [];
+    const workspaceEnv = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ? path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, ".env") : null;
+    const candidates = [
+      workspaceEnv,
+      path.join(home, ".jcode", "openai-auth.json"),
+      path.join(home, ".config", "github-copilot", "hosts.json"),
+      envFilePath(vscode.workspace.getConfiguration("jcode").get("defaultEnvPath", "~/.config/jcode/.env")),
+      ...providerEnvFiles,
+      loadJcodeEnv().path,
+    ].filter(Boolean);
+    const rows = candidates.map((file) => ({ file, exists: fs.existsSync(file) })).filter((item) => item.exists && fs.statSync(item.file).isFile()).map((item) => ({
+      label: `$(file) ${item.file}`,
+      description: "Open file in VS Code · secret values may be visible",
+      detail: "Click to open",
+      file: item.file,
+    }));
+    const picked = await vscode.window.showQuickPick(rows, { title: "Jcode credential and session files", placeHolder: "Select a file to open it in VS Code." });
+    if (picked?.file) {
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(picked.file));
+      await vscode.window.showTextDocument(document, { preview: false });
+    }
+  }
+  async configureEnvSource() {
+    const config = vscode.workspace.getConfiguration("jcode");
+    const defaultPath = envFilePath(config.get("defaultEnvPath", "~/.config/jcode/.env"));
+    const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ? path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, ".env") : "No workspace open";
+    const choice = await vscode.window.showQuickPick([
+      { label: "$(folder) Use current workspace .env", description: workspacePath, value: "local" },
+      { label: "$(file) Choose an env file…", description: "Pick any .env file", value: "file" },
+      { label: "$(gear) Use default env file", description: defaultPath, value: "default" },
+    ], { title: "Jcode environment source", placeHolder: `Currently loaded: ${loadJcodeEnv().path || "none"} · Default: ${defaultPath}` });
+    if (!choice) return;
+    if (choice.value === "file") {
+      const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: "Use this env file", filters: { "Environment files": ["env"], "All files": ["*"] } });
+      if (!picked?.[0]) return;
+      await config.update("defaultEnvPath", picked[0].fsPath, vscode.ConfigurationTarget.Global);
+      await config.update("envSource", "default", vscode.ConfigurationTarget.Global);
+    } else {
+      await config.update("envSource", choice.value, vscode.ConfigurationTarget.Workspace);
+    }
+    const selected = loadJcodeEnv();
+    this.post({ type: "envSource", path: selected.path, mode: config.get("envSource", "auto") });
+    void this.refreshProviderUsage();
+    void vscode.window.showInformationMessage(`Jcode env loaded from ${selected.path || "none"}`);
+  }
+  async refreshProviderUsage() {
+    try {
+      const config = vscode.workspace.getConfiguration("jcode");
+      const executable = resolveJcodeExecutable(config.get("executablePath", "jcode"));
+      const parsed = JSON.parse(await runJcodeCli(executable, ["usage", "--json"]));
+      this.post({ type: "providerQuota", providers: Array.isArray(parsed.providers) ? parsed.providers : [] });
+    } catch (error) {
+      log(`provider usage refresh failed: ${errorMessage(error)}`);
+    }
+  }
   updateRuntimeTodos(payload) {
     if (!payload || typeof payload !== "object") return;
     if (Array.isArray(payload.todos)) {
@@ -1102,6 +1248,126 @@ class JcodeChatProvider {
     }
   }
 
+  async manageProviders() {
+    if (this.running) {
+      this.post({ type: "notice", text: "Cancel the active response before switching providers." });
+      return;
+    }
+    try {
+      const client = await this.ensureSession();
+      const executable = resolveJcodeExecutable(vscode.workspace.getConfiguration("jcode").get("executablePath", "jcode"));
+      const [runtime, authText] = await Promise.all([
+        client.getRuntimeInfo(this.sessionId),
+        runJcodeCli(executable, ["auth", "status", "--json"]),
+      ]);
+      const auth = JSON.parse(authText);
+      const providers = Array.isArray(auth.providers) ? auth.providers : [];
+      const routes = Array.isArray(runtime.routes) ? runtime.routes : [];
+      const normalize = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const providerStatus = (routeProvider) => providers.find((provider) =>
+        normalize(provider.id) === normalize(routeProvider)
+        || normalize(provider.display_name) === normalize(routeProvider)
+        || (normalize(routeProvider) === "copilot" && normalize(provider.id) === "copilot"),
+      );
+      const items = [];
+      const routeKeys = new Set();
+      for (const route of routes) {
+        if (!route?.model || !route?.provider) continue;
+        const key = [route.provider, route.api_method || "", route.model].join("\u0000");
+        if (routeKeys.has(key)) continue;
+        routeKeys.add(key);
+        const status = providerStatus(route.provider);
+        if (route.available === false || status?.status !== "available") continue;
+        const isCurrent = route.model === runtime.model
+          && normalize(route.provider) === normalize(runtime.provider);
+        items.push({
+          label: `${route.model}  ·  ${route.provider}`,
+          description: isCurrent ? "Current route" : "Switch to this provider and model",
+          detail: [`Provider: ${route.provider}`, `Route: ${route.api_method || "provider default"}`].join(" · "),
+          route,
+          modelSpec: routeModelSpec(route),
+        });
+      }
+      items.sort((a, b) => a.label.localeCompare(b.label));
+      if (items.length) {
+        items.unshift({ label: "Signed-in routes", kind: vscode.QuickPickItemKind.Separator });
+      }
+      for (const provider of providers) {
+        if (provider.status === "available") continue;
+        const requiresLogin = provider.status === "not_configured" || provider.status === "unavailable";
+        const apiKeyProvider = /api key/i.test(provider.auth_kind || "")
+          && !/cli/i.test(provider.auth_kind || "");
+        items.push({
+          label: `${apiKeyProvider ? "$(key) Add API key for" : requiresLogin ? "$(sign-in) Sign in to" : "$(warning) Fix sign-in for"} ${provider.display_name || provider.id}`,
+          description: apiKeyProvider
+            ? "Enter once; securely stored by Jcode"
+            : requiresLogin ? "Login once; Jcode stores and reuses the credential" : "Credential needs attention",
+          detail: `${provider.auth_kind || "Provider"} · ${provider.status || "unknown status"}`,
+          providerId: provider.id,
+          apiKeyProvider,
+        });
+      }
+      const picked = await vscode.window.showQuickPick(items, {
+        title: "Jcode Providers and Models",
+        placeHolder: "Choose a signed-in route, or add a provider login",
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+      if (!picked) return;
+      if (picked.route) {
+        await this.setSelectedModel(picked.modelSpec, false, picked.route.model, picked.route.provider);
+        return;
+      }
+      if (picked.providerId) {
+        const provider = providers.find((item) => item.id === picked.providerId);
+        if (!provider || !/^[a-z0-9-]+$/.test(provider.id)) {
+          throw new Error("Jcode returned an invalid provider ID; login was not launched.");
+        }
+        if (picked.apiKeyProvider) {
+          let apiKey = await vscode.window.showInputBox({
+            title: `Add ${provider.display_name || provider.id} API key`,
+            prompt: "The key is sent directly to Jcode's local credential store and is not saved by this extension.",
+            password: true,
+            ignoreFocusOut: true,
+          });
+          if (apiKey === undefined) return;
+          apiKey = apiKey.trim();
+          if (!apiKey) {
+            this.post({ type: "error", text: "No API key was entered." });
+            return;
+          }
+          await client.setApiKey(provider.id, apiKey);
+          apiKey = "";
+          const refreshed = await client.getRuntimeInfo(this.sessionId);
+          this.modelCatalog = {
+            ...this.modelCatalog,
+            routes: refreshed.routes || [],
+            providers: refreshed.providers || this.modelCatalog.providers,
+            currentProvider: refreshed.provider || this.modelCatalog.currentProvider,
+          };
+          this.post({ type: "notice", text: `${provider.display_name || provider.id} key saved by Jcode. Choose its route now.` });
+          void vscode.window.showInformationMessage(`${provider.display_name || provider.id} key saved. Choose its route now.`);
+          await this.manageProviders();
+          return;
+        }
+        const executablePath = resolveJcodeExecutable(vscode.workspace.getConfiguration("jcode").get("executablePath", "jcode"));
+        const terminal = vscode.window.createTerminal({
+          name: `Jcode login: ${provider.display_name || provider.id}`,
+          shellPath: executablePath,
+          shellArgs: ["login", "--provider", provider.id],
+          cwd: getWorkingDirectory(getCurrentTextEditor()),
+          env: { ...process.env },
+        });
+        terminal.show(true);
+        this.post({ type: "notice", text: `Complete the one-time ${provider.display_name || provider.id} login in the terminal. Reopen Providers and Models when it finishes.` });
+      }
+    } catch (error) {
+      const message = `Could not load provider accounts: ${errorMessage(error)}`;
+      this.post({ type: "error", text: message });
+      void vscode.window.showErrorMessage(message);
+    }
+  }
+
   post(message) {
     this.postChain = this.postChain.then(async () => {
       try {
@@ -1131,6 +1397,7 @@ class JcodeChatProvider {
       selection: this.pendingSelection?.label,
       models: this.getModelList(),
       model: this.getSelectedModel(),
+      provider: routeDisplayName(this.modelCatalog.routes, this.getSelectedModel(), this.modelCatalog.currentProvider),
       effortLevels: EFFORT_LEVELS,
       effort: this.getSelectedEffort(),
       slashCommands: SLASH_COMMANDS.filter((command) => !command.hidden),
@@ -1145,13 +1412,13 @@ class JcodeChatProvider {
     const previous = this.getSelectedModel();
     if (this.running && !allowWhileRunning) {
       this.post({ type: "notice", text: "Cancel the active response before changing models." });
-      this.post({ type: "options", model: previous });
+      this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
       return false;
     }
     if (!value) {
       await this.context.workspaceState.update(CHAT_MODEL_KEY, undefined);
       await this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, undefined);
-      this.post({ type: "options", model: previous });
+      this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
       this.post({ type: "notice", text: "Automatic model selection applies to the next new chat." });
       return true;
     }
@@ -1161,11 +1428,11 @@ class JcodeChatProvider {
       await this.context.workspaceState.update(CHAT_MODEL_KEY, displayValue);
       await this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, value === displayValue ? undefined : value);
       this.modelCatalog.currentProvider = provider || this.modelCatalog.currentProvider;
-      this.post({ type: "options", model: displayValue });
+      this.post({ type: "options", model: displayValue, provider: provider || routeDisplayName(this.modelCatalog.routes, displayValue, this.modelCatalog.currentProvider) });
       return true;
     } catch (error) {
-      this.post({ type: "options", model: previous });
-      this.post({ type: "error", text: `Could not switch model: ${errorMessage(error)}` });
+      this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
+      this.post({ type: "error", text: modelSwitchErrorText(error) });
       return false;
     }
   }
@@ -1292,6 +1559,7 @@ class JcodeChatProvider {
         "restoring the Jcode session (bridge startup + handshake)",
       );
       log("ensureSession resolved");
+      await this.applySessionDefaults(client);
       sessionId = this.sessionId;
       try {
         ({ models, current } = await client.listModels(sessionId));
@@ -1307,6 +1575,9 @@ class JcodeChatProvider {
       } catch {
         routes = [];
       }
+      const savedModel = this.getSelectedModel();
+      const savedRequest = this.getSelectedModelRequest();
+      if (savedRequest) current = savedModel || current;
       this.modelCatalog = {
         models: models.length > 0 ? models : this.getModelList(),
         routes,
@@ -1329,6 +1600,7 @@ class JcodeChatProvider {
       selection,
       models: models.length > 0 ? models : this.getModelList(),
       model: current || this.getSelectedModel() || "",
+      provider: currentProvider || routeDisplayName(routes, current, currentProvider),
       effortLevels: EFFORT_LEVELS,
       effort: this.getSelectedEffort(),
       slashCommands: SLASH_COMMANDS.filter((command) => !command.hidden),
@@ -1409,12 +1681,21 @@ class JcodeChatProvider {
     }
     this.modelWatcher = (event) => {
       if (event.session_id === this.sessionId && event.model) {
+        const savedRequest = this.getSelectedModelRequest();
+        const savedProvider = String(savedRequest || "").split(":", 1)[0].toLowerCase();
+        const eventProvider = String(event.provider || "").toLowerCase();
+        const routeMismatch = savedRequest
+          && savedRequest !== event.model
+          && savedProvider
+          && eventProvider
+          && !eventProvider.includes(savedProvider.replace("-oauth", ""));
+        if (routeMismatch) return;
         const changedRoute = event.model !== this.getSelectedModel()
           || (event.provider && this.modelCatalog.currentProvider && event.provider !== this.modelCatalog.currentProvider);
         void this.context.workspaceState.update(CHAT_MODEL_KEY, event.model);
         if (changedRoute) void this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, undefined);
         this.modelCatalog.currentProvider = event.provider || this.modelCatalog.currentProvider;
-        this.post({ type: "options", model: event.model });
+        this.post({ type: "options", model: event.model, provider: routeDisplayName(this.modelCatalog.routes, event.model, this.modelCatalog.currentProvider) });
       }
     };
     client.on("model_info", this.modelWatcher);
@@ -1649,8 +1930,38 @@ class JcodeChatProvider {
           this.post({ type: "error", text: `/model failed: ${errorMessage(error)}` });
         }
       } else {
-        await this.setSelectedModel(argument);
+        try {
+          const client = await this.ensureSession();
+          const runtime = await client.getRuntimeInfo(this.sessionId);
+          const routes = runtime.routes || [];
+          this.modelCatalog = {
+            ...this.modelCatalog,
+            routes,
+            providers: runtime.providers || this.modelCatalog.providers,
+            currentProvider: runtime.provider || this.modelCatalog.currentProvider,
+          };
+          const exactRoute = routes.find((route) => routeModelSpec(route) === argument);
+          const matches = routes.filter((route) => route.model === argument && route.available !== false);
+          if (exactRoute) {
+            await this.setSelectedModel(routeModelSpec(exactRoute), false, exactRoute.model, exactRoute.provider);
+          } else if (matches.length === 1) {
+            const route = matches[0];
+            await this.setSelectedModel(routeModelSpec(route), false, route.model, route.provider);
+          } else if (matches.length > 1) {
+            this.post({ type: "notice", text: `“${argument}” has routes from multiple providers. Choose the provider explicitly in the model picker.` });
+            await this.showModelPicker();
+          } else {
+            this.post({ type: "error", text: `No available provider route matches “${argument}”. Open the model picker and choose a model under its provider.` });
+            await this.showModelPicker();
+          }
+        } catch (error) {
+          this.post({ type: "error", text: `/model failed: ${errorMessage(error)}` });
+        }
       }
+      return true;
+    }
+    if (name === "/providers") {
+      await this.manageProviders();
       return true;
     }
     if (name === "/effort") {
@@ -1939,6 +2250,7 @@ class JcodeChatProvider {
     }
     const sessionId = this.sessionId;
     if (sessionId !== previousSessionId) void this.openSessions(false);
+    await this.applySessionDefaults(client);
     let provider;
     let model;
     const toolInputs = new Map();
@@ -2343,6 +2655,9 @@ function getChatHtml(webview, context) {
     <header class="topbar">
       <div class="brand"><span class="brand-mark">J</span><span class="brand-copy"><button id="sessions-toggle" class="session-current" type="button" aria-label="Switch conversation" aria-expanded="false"><span id="session-name">New conversation</span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button><small id="session-status">Connecting…</small></span></div>
       <div class="top-actions">
+        <button id="env-settings" class="icon-btn" title="Configure API key environment file" aria-label="Configure environment file"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="M6 6h12M6 18h12"/></svg></button>
+        <button id="env-sessions" class="icon-btn" title="Show credential and session files" aria-label="Show credential files"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 13h6M8 17h4"/></svg></button>
+        <button id="providers" class="icon-btn" title="Switch provider/model or add a login" aria-label="Manage providers"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><path d="M10.2 10.2 21 21m-3-3 2-2m-5-1 2-2M5 15v-1a3 3 0 0 1 3-3h1"/></svg></button>
         <button id="tasks-toggle" class="icon-btn task-toggle" title="Parallel tasks" aria-label="Parallel tasks"><svg viewBox="0 0 24 24"><path d="M4 6h6M4 12h10M4 18h8M17 5v6M14 8h6"/></svg><span id="task-badge" class="task-badge"></span></button>
         <button id="terminal" class="icon-btn" title="Open terminal agent" aria-label="Open terminal agent"><svg viewBox="0 0 24 24"><path d="m5 7 4 4-4 4M11 17h7"/></svg></button>
         <button id="new-chat" class="icon-btn" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -2394,6 +2709,8 @@ function getChatHtml(webview, context) {
         </div>
         <div id="todo-list" class="todo-list" data-runtime-content="todo"></div>
       </section>
+      <div id="provider-usage" class="provider-usage" aria-label="Local token usage by provider"></div>
+      <div id="env-source" class="env-source" aria-live="polite"></div>
       <div id="selection" class="selection-chip" title=""><span>⌁</span><span id="selection-label"></span></div>
       <div class="composer">
         <div id="attachments" class="pending-attachments"></div>
