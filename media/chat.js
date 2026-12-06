@@ -30,6 +30,7 @@
   var confidenceIndicator = document.getElementById("confidence-indicator");
   var cacheIndicator = document.getElementById("cache-indicator");
   var contextIndicator = document.getElementById("context-indicator");
+  var providerUsage = document.getElementById("provider-usage");
   var todoCount = document.getElementById("todo-count");
   var todoSummary = document.getElementById("todo-summary");
   var todoList = document.getElementById("todo-list");
@@ -59,7 +60,11 @@
   var closedTurnIds = new Set();
   var pendingPastes = 0;
   var selectedModel = "";
+  var selectedProvider = "";
   var availableModels = [];
+  var usageByProvider = (saved.providerUsage && typeof saved.providerUsage === "object") ? saved.providerUsage : {};
+
+  renderProviderUsage();
 
   if (window.marked && typeof window.marked.setOptions === "function") {
     window.marked.setOptions({ gfm: true, breaks: true });
@@ -96,7 +101,36 @@
         attachments: JSON.parse(item.dataset.attachments || "[]"),
       };
     });
-    vscode.setState({ sessionId: currentSessionId, messages: items });
+    vscode.setState({ sessionId: currentSessionId, messages: items, providerUsage: usageByProvider });
+  }
+
+  function renderProviderUsage() {
+    if (!providerUsage) return;
+    providerUsage.replaceChildren();
+    var entries = Object.keys(usageByProvider).map(function (name) {
+      return { name: name, tokens: Number(usageByProvider[name]) || 0 };
+    }).filter(function (item) { return item.tokens > 0; }).sort(function (a, b) { return b.tokens - a.tokens; });
+    var total = entries.reduce(function (sum, item) { return sum + item.tokens; }, 0);
+    if (!total) {
+      providerUsage.textContent = "No usage recorded yet";
+      return;
+    }
+    entries.forEach(function (item) {
+      var percent = Math.round((item.tokens / total) * 100);
+      var card = document.createElement("div");
+      card.className = "provider-usage-card";
+      var label = document.createElement("strong");
+      label.textContent = item.name;
+      var value = document.createElement("span");
+      value.textContent = percent + "%";
+      var track = document.createElement("div");
+      track.className = "provider-usage-track";
+      var bar = document.createElement("i");
+      bar.style.width = percent + "%";
+      track.appendChild(bar);
+      card.append(label, value, track);
+      providerUsage.appendChild(card);
+    });
   }
 
   function attachmentIcon(kind) {
@@ -491,14 +525,19 @@
     });
   }
 
-  function applyModelState(models, selected) {
+  function applyModelState(models, selected, provider) {
     availableModels = Array.from(new Set((models || availableModels || []).filter(Boolean)));
     selectedModel = selected || "";
+    if (provider !== undefined) selectedProvider = provider || "";
     if (selectedModel && !availableModels.includes(selectedModel)) {
       availableModels.unshift(selectedModel);
     }
-    modelLabel.textContent = selectedModel || "auto";
-    modelButton.title = selectedModel ? "Model: " + selectedModel : "Model: automatic";
+    modelLabel.textContent = selectedModel
+      ? (selectedProvider ? selectedProvider + " · " : "") + selectedModel
+      : "auto";
+    modelButton.title = selectedModel
+      ? "Route: " + (selectedProvider || "provider unresolved") + " · Model: " + selectedModel
+      : "Model: automatic";
     modelButton.setAttribute("aria-label", modelButton.title + ". Select model");
   }
 
@@ -517,7 +556,11 @@
   }
 
   function applyOptions(data) {
-    applyModelState(data.models || [], data.model !== undefined ? data.model : selectedModel);
+    applyModelState(
+      data.models || [],
+      data.model !== undefined ? data.model : selectedModel,
+      data.provider,
+    );
     populateEffortOptions(data.effortLevels || []);
     if (data.effort !== undefined) {
       effortSelect.value = data.effort;
@@ -840,6 +883,9 @@
   document.getElementById("terminal").addEventListener("click", function () {
     vscode.postMessage({ type: "openTerminal" });
   });
+  document.getElementById("providers").addEventListener("click", function () {
+    vscode.postMessage({ type: "manageProviders" });
+  });
   document.getElementById("attach").addEventListener("click", function () {
     vscode.postMessage({ type: "chooseAttachments" });
   });
@@ -979,6 +1025,13 @@
         break;
       case "usage":
         if (data.usage) {
+          var usageTokens = (Number(data.usage.input) || 0) + (Number(data.usage.output) || 0);
+          var usageProvider = String(data.provider || selectedProvider || "Unknown");
+          if (usageTokens > 0) {
+            usageByProvider[usageProvider] = (Number(usageByProvider[usageProvider]) || 0) + usageTokens;
+            renderProviderUsage();
+            persist();
+          }
           var parts = [];
           if (data.usage.input) {
             parts.push(String(data.usage.input) + " in");

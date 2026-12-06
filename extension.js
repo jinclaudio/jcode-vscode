@@ -121,6 +121,7 @@ const SLASH_COMMANDS = [
   { name: "/model-status", usage: "/model-status", description: "Alias for /provider-test-coverage", tier: "cli", cli: ["provider-test-coverage"], hidden: true },
   { name: "/refresh-model-list", usage: "/refresh-model-list", description: "Refresh provider model catalogs", tier: "cli", cli: ["model", "list"] },
   { name: "/auth", usage: "/auth", description: "Show authentication status", tier: "cli", cli: ["auth"] },
+  { name: "/providers", usage: "/providers", description: "Switch provider/model or add a provider login", tier: "native" },
   { name: "/login", usage: "/login", description: "Login to a provider (opens in terminal)", tier: "terminal", command: "/login" },
   { name: "/logout", usage: "/logout", description: "Log out of a provider (opens in terminal)", tier: "terminal", command: "/logout" },
   { name: "/account", usage: "/account", description: "Open the combined account picker (terminal)", tier: "terminal", command: "/account" },
@@ -444,6 +445,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("jcode.open", () => chatProvider.focus()),
     vscode.commands.registerCommand("jcode.diagnose", () => runDiagnostics(context)),
+    vscode.commands.registerCommand("jcode.manageProviders", () => chatProvider.manageProviders()),
     vscode.commands.registerCommand("jcode.openTerminal", () => openJcodeTerminal(context)),
     vscode.commands.registerCommand("jcode.askSelection", () =>
       chatProvider.stageCurrentSelection(),
@@ -631,13 +633,17 @@ function inferredModelProvider(model) {
 function routeModelSpec(route) {
   const model = String(route?.model || "").trim();
   const method = String(route?.api_method || "").trim().toLowerCase();
+  // Jcode annotates account-scoped routes with `@<account>` (for example,
+  // `openai-oauth@openai-otter`). The account suffix is display/route metadata;
+  // the model selector prefix still uses the canonical api_method.
+  const canonicalMethod = method.split("@", 1)[0];
   if (!model) return "";
-  if (method === "claude-oauth") return `claude-oauth:${model}`;
-  if (["claude-api", "anthropic-api", "anthropic-api-key", "claude-api-key"].includes(method)) {
+  if (canonicalMethod === "claude-oauth") return `claude-oauth:${model}`;
+  if (["claude-api", "anthropic-api", "anthropic-api-key", "claude-api-key"].includes(canonicalMethod)) {
     return `claude-api:${model}`;
   }
-  if (["openai", "openai-oauth"].includes(method)) return `openai-oauth:${model}`;
-  if (["openai-api", "openai-api-key", "openai-key", "openai-apikey"].includes(method)) {
+  if (["openai", "openai-oauth"].includes(canonicalMethod)) return `openai-oauth:${model}`;
+  if (["openai-api", "openai-api-key", "openai-key", "openai-apikey"].includes(canonicalMethod)) {
     return `openai-api:${model}`;
   }
   if (method.startsWith("openai-compatible:")) {
@@ -658,6 +664,21 @@ function routeModelSpec(route) {
       : `${catalogModel}@${provider}`;
   }
   return model;
+}
+
+function routeDisplayName(routes, model, provider) {
+  const route = (routes || []).find((item) => item.model === model
+    && (!provider || String(item.provider).toLowerCase() === String(provider).toLowerCase()));
+  if (!route) return provider || "";
+  return [route.provider, route.api_method].filter(Boolean).join(" · ");
+}
+
+function modelSwitchErrorText(error) {
+  const message = errorMessage(error);
+  if (/OPENROUTER_API_KEY not found/i.test(message)) {
+    return `Could not switch model: this selection resolved to OpenRouter, but no OpenRouter key is configured. Choose the same model under its direct provider route (for example, OpenAI OAuth) or configure OpenRouter. Details: ${message}`;
+  }
+  return `Could not switch model: ${message}`;
 }
 
 function buildModelQuickPickItems(models, routes, current, currentProvider, providers = []) {
@@ -683,10 +704,17 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
   for (const route of validRoutes) ensureGroup(route.provider).push(route);
 
   const routedModels = new Set(validRoutes.map((route) => route.model));
+  const hasRouteCatalog = validRoutes.length > 0;
   for (const model of names) {
     if (routedModels.has(model)) continue;
     const provider = model === current && currentProvider ? currentProvider : inferredModelProvider(model);
-    ensureGroup(provider).push({ model, provider, available: true, inferred: true });
+    ensureGroup(provider).push({
+      model,
+      provider,
+      available: !hasRouteCatalog,
+      inferred: true,
+      detail: hasRouteCatalog ? "No provider route found; refresh the model list" : "Provider route unavailable while offline",
+    });
   }
 
   const items = [
@@ -714,13 +742,15 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
       const model = route.model;
       const spec = route.inferred ? model : routeModelSpec(route);
       const isCurrent = model === current && (!currentProvider || provider.toLowerCase() === String(currentProvider).toLowerCase());
-      const unavailable = route.available === false;
+      const unresolved = route.inferred && hasRouteCatalog;
+      const unavailable = route.available === false || unresolved;
       const description = [isCurrent ? "Current" : "", unavailable ? "Unavailable" : ""].filter(Boolean).join(" · ") || undefined;
-      const routeDetail = [route.api_method, route.detail].filter(Boolean).join(" · ");
+      const routeMethod = route.api_method ? String(route.api_method) : (route.inferred ? "unresolved" : "unknown route");
+      const routeDetail = [`Provider: ${provider}`, `Route: ${routeMethod}`, route.detail].filter(Boolean).join(" · ");
       items.push({
-        label: model,
+        label: `${model}  ·  ${provider}`,
         description,
-        detail: routeDetail || provider,
+        detail: routeDetail,
         model: unavailable ? undefined : spec,
         displayModel: model,
         provider,
@@ -888,6 +918,9 @@ class JcodeChatProvider {
           break;
         case "chooseModel":
           await this.showModelPicker();
+          break;
+        case "manageProviders":
+          await this.manageProviders();
           break;
         case "effort":
           await this.setSelectedEffort(message.effort);
@@ -1102,6 +1135,126 @@ class JcodeChatProvider {
     }
   }
 
+  async manageProviders() {
+    if (this.running) {
+      this.post({ type: "notice", text: "Cancel the active response before switching providers." });
+      return;
+    }
+    try {
+      const client = await this.ensureSession();
+      const executable = resolveJcodeExecutable(vscode.workspace.getConfiguration("jcode").get("executablePath", "jcode"));
+      const [runtime, authText] = await Promise.all([
+        client.getRuntimeInfo(this.sessionId),
+        runJcodeCli(executable, ["auth", "status", "--json"]),
+      ]);
+      const auth = JSON.parse(authText);
+      const providers = Array.isArray(auth.providers) ? auth.providers : [];
+      const routes = Array.isArray(runtime.routes) ? runtime.routes : [];
+      const normalize = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const providerStatus = (routeProvider) => providers.find((provider) =>
+        normalize(provider.id) === normalize(routeProvider)
+        || normalize(provider.display_name) === normalize(routeProvider)
+        || (normalize(routeProvider) === "copilot" && normalize(provider.id) === "copilot"),
+      );
+      const items = [];
+      const routeKeys = new Set();
+      for (const route of routes) {
+        if (!route?.model || !route?.provider) continue;
+        const key = [route.provider, route.api_method || "", route.model].join("\u0000");
+        if (routeKeys.has(key)) continue;
+        routeKeys.add(key);
+        const status = providerStatus(route.provider);
+        if (route.available === false || status?.status !== "available") continue;
+        const isCurrent = route.model === runtime.model
+          && normalize(route.provider) === normalize(runtime.provider);
+        items.push({
+          label: `${route.model}  ·  ${route.provider}`,
+          description: isCurrent ? "Current route" : "Switch to this provider and model",
+          detail: [`Provider: ${route.provider}`, `Route: ${route.api_method || "provider default"}`].join(" · "),
+          route,
+          modelSpec: routeModelSpec(route),
+        });
+      }
+      items.sort((a, b) => a.label.localeCompare(b.label));
+      if (items.length) {
+        items.unshift({ label: "Signed-in routes", kind: vscode.QuickPickItemKind.Separator });
+      }
+      for (const provider of providers) {
+        if (provider.status === "available") continue;
+        const requiresLogin = provider.status === "not_configured" || provider.status === "unavailable";
+        const apiKeyProvider = /api key/i.test(provider.auth_kind || "")
+          && !/cli/i.test(provider.auth_kind || "");
+        items.push({
+          label: `${apiKeyProvider ? "$(key) Add API key for" : requiresLogin ? "$(sign-in) Sign in to" : "$(warning) Fix sign-in for"} ${provider.display_name || provider.id}`,
+          description: apiKeyProvider
+            ? "Enter once; securely stored by Jcode"
+            : requiresLogin ? "Login once; Jcode stores and reuses the credential" : "Credential needs attention",
+          detail: `${provider.auth_kind || "Provider"} · ${provider.status || "unknown status"}`,
+          providerId: provider.id,
+          apiKeyProvider,
+        });
+      }
+      const picked = await vscode.window.showQuickPick(items, {
+        title: "Jcode Providers and Models",
+        placeHolder: "Choose a signed-in route, or add a provider login",
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+      if (!picked) return;
+      if (picked.route) {
+        await this.setSelectedModel(picked.modelSpec, false, picked.route.model, picked.route.provider);
+        return;
+      }
+      if (picked.providerId) {
+        const provider = providers.find((item) => item.id === picked.providerId);
+        if (!provider || !/^[a-z0-9-]+$/.test(provider.id)) {
+          throw new Error("Jcode returned an invalid provider ID; login was not launched.");
+        }
+        if (picked.apiKeyProvider) {
+          let apiKey = await vscode.window.showInputBox({
+            title: `Add ${provider.display_name || provider.id} API key`,
+            prompt: "The key is sent directly to Jcode's local credential store and is not saved by this extension.",
+            password: true,
+            ignoreFocusOut: true,
+          });
+          if (apiKey === undefined) return;
+          apiKey = apiKey.trim();
+          if (!apiKey) {
+            this.post({ type: "error", text: "No API key was entered." });
+            return;
+          }
+          await client.setApiKey(provider.id, apiKey);
+          apiKey = "";
+          const refreshed = await client.getRuntimeInfo(this.sessionId);
+          this.modelCatalog = {
+            ...this.modelCatalog,
+            routes: refreshed.routes || [],
+            providers: refreshed.providers || this.modelCatalog.providers,
+            currentProvider: refreshed.provider || this.modelCatalog.currentProvider,
+          };
+          this.post({ type: "notice", text: `${provider.display_name || provider.id} key saved by Jcode. Choose its route now.` });
+          void vscode.window.showInformationMessage(`${provider.display_name || provider.id} key saved. Choose its route now.`);
+          await this.manageProviders();
+          return;
+        }
+        const executablePath = resolveJcodeExecutable(vscode.workspace.getConfiguration("jcode").get("executablePath", "jcode"));
+        const terminal = vscode.window.createTerminal({
+          name: `Jcode login: ${provider.display_name || provider.id}`,
+          shellPath: executablePath,
+          shellArgs: ["login", "--provider", provider.id],
+          cwd: getWorkingDirectory(getCurrentTextEditor()),
+          env: { ...process.env },
+        });
+        terminal.show(true);
+        this.post({ type: "notice", text: `Complete the one-time ${provider.display_name || provider.id} login in the terminal. Reopen Providers and Models when it finishes.` });
+      }
+    } catch (error) {
+      const message = `Could not load provider accounts: ${errorMessage(error)}`;
+      this.post({ type: "error", text: message });
+      void vscode.window.showErrorMessage(message);
+    }
+  }
+
   post(message) {
     this.postChain = this.postChain.then(async () => {
       try {
@@ -1131,6 +1284,7 @@ class JcodeChatProvider {
       selection: this.pendingSelection?.label,
       models: this.getModelList(),
       model: this.getSelectedModel(),
+      provider: routeDisplayName(this.modelCatalog.routes, this.getSelectedModel(), this.modelCatalog.currentProvider),
       effortLevels: EFFORT_LEVELS,
       effort: this.getSelectedEffort(),
       slashCommands: SLASH_COMMANDS.filter((command) => !command.hidden),
@@ -1145,13 +1299,13 @@ class JcodeChatProvider {
     const previous = this.getSelectedModel();
     if (this.running && !allowWhileRunning) {
       this.post({ type: "notice", text: "Cancel the active response before changing models." });
-      this.post({ type: "options", model: previous });
+      this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
       return false;
     }
     if (!value) {
       await this.context.workspaceState.update(CHAT_MODEL_KEY, undefined);
       await this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, undefined);
-      this.post({ type: "options", model: previous });
+      this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
       this.post({ type: "notice", text: "Automatic model selection applies to the next new chat." });
       return true;
     }
@@ -1161,11 +1315,11 @@ class JcodeChatProvider {
       await this.context.workspaceState.update(CHAT_MODEL_KEY, displayValue);
       await this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, value === displayValue ? undefined : value);
       this.modelCatalog.currentProvider = provider || this.modelCatalog.currentProvider;
-      this.post({ type: "options", model: displayValue });
+      this.post({ type: "options", model: displayValue, provider: routeDisplayName(this.modelCatalog.routes, displayValue, this.modelCatalog.currentProvider) });
       return true;
     } catch (error) {
-      this.post({ type: "options", model: previous });
-      this.post({ type: "error", text: `Could not switch model: ${errorMessage(error)}` });
+      this.post({ type: "options", model: previous, provider: routeDisplayName(this.modelCatalog.routes, previous, this.modelCatalog.currentProvider) });
+      this.post({ type: "error", text: modelSwitchErrorText(error) });
       return false;
     }
   }
@@ -1329,6 +1483,7 @@ class JcodeChatProvider {
       selection,
       models: models.length > 0 ? models : this.getModelList(),
       model: current || this.getSelectedModel() || "",
+      provider: routeDisplayName(routes, current, currentProvider),
       effortLevels: EFFORT_LEVELS,
       effort: this.getSelectedEffort(),
       slashCommands: SLASH_COMMANDS.filter((command) => !command.hidden),
@@ -1414,7 +1569,7 @@ class JcodeChatProvider {
         void this.context.workspaceState.update(CHAT_MODEL_KEY, event.model);
         if (changedRoute) void this.context.workspaceState.update(CHAT_MODEL_ROUTE_KEY, undefined);
         this.modelCatalog.currentProvider = event.provider || this.modelCatalog.currentProvider;
-        this.post({ type: "options", model: event.model });
+        this.post({ type: "options", model: event.model, provider: routeDisplayName(this.modelCatalog.routes, event.model, this.modelCatalog.currentProvider) });
       }
     };
     client.on("model_info", this.modelWatcher);
@@ -1649,8 +1804,38 @@ class JcodeChatProvider {
           this.post({ type: "error", text: `/model failed: ${errorMessage(error)}` });
         }
       } else {
-        await this.setSelectedModel(argument);
+        try {
+          const client = await this.ensureSession();
+          const runtime = await client.getRuntimeInfo(this.sessionId);
+          const routes = runtime.routes || [];
+          this.modelCatalog = {
+            ...this.modelCatalog,
+            routes,
+            providers: runtime.providers || this.modelCatalog.providers,
+            currentProvider: runtime.provider || this.modelCatalog.currentProvider,
+          };
+          const exactRoute = routes.find((route) => routeModelSpec(route) === argument);
+          const matches = routes.filter((route) => route.model === argument && route.available !== false);
+          if (exactRoute) {
+            await this.setSelectedModel(routeModelSpec(exactRoute), false, exactRoute.model, exactRoute.provider);
+          } else if (matches.length === 1) {
+            const route = matches[0];
+            await this.setSelectedModel(routeModelSpec(route), false, route.model, route.provider);
+          } else if (matches.length > 1) {
+            this.post({ type: "notice", text: `“${argument}” has routes from multiple providers. Choose the provider explicitly in the model picker.` });
+            await this.showModelPicker();
+          } else {
+            this.post({ type: "error", text: `No available provider route matches “${argument}”. Open the model picker and choose a model under its provider.` });
+            await this.showModelPicker();
+          }
+        } catch (error) {
+          this.post({ type: "error", text: `/model failed: ${errorMessage(error)}` });
+        }
       }
+      return true;
+    }
+    if (name === "/providers") {
+      await this.manageProviders();
       return true;
     }
     if (name === "/effort") {
@@ -2343,6 +2528,7 @@ function getChatHtml(webview, context) {
     <header class="topbar">
       <div class="brand"><span class="brand-mark">J</span><span class="brand-copy"><button id="sessions-toggle" class="session-current" type="button" aria-label="Switch conversation" aria-expanded="false"><span id="session-name">New conversation</span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button><small id="session-status">Connecting…</small></span></div>
       <div class="top-actions">
+        <button id="providers" class="icon-btn" title="Switch provider/model or add a login" aria-label="Manage providers"><svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><path d="M10.2 10.2 21 21m-3-3 2-2m-5-1 2-2M5 15v-1a3 3 0 0 1 3-3h1"/></svg></button>
         <button id="tasks-toggle" class="icon-btn task-toggle" title="Parallel tasks" aria-label="Parallel tasks"><svg viewBox="0 0 24 24"><path d="M4 6h6M4 12h10M4 18h8M17 5v6M14 8h6"/></svg><span id="task-badge" class="task-badge"></span></button>
         <button id="terminal" class="icon-btn" title="Open terminal agent" aria-label="Open terminal agent"><svg viewBox="0 0 24 24"><path d="m5 7 4 4-4 4M11 17h7"/></svg></button>
         <button id="new-chat" class="icon-btn" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -2387,6 +2573,7 @@ function getChatHtml(webview, context) {
       <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Slash commands"></div>
       <section id="runtime-popover" class="runtime-popover" aria-label="Jcode agent status details" hidden>
         <div class="runtime-heading"><span id="runtime-title">Agent status</span><span id="todo-summary" class="runtime-summary" data-runtime-content="todo"></span></div>
+        <div id="provider-usage" class="provider-usage" aria-label="Local token usage by provider"></div>
         <div class="runtime-metrics">
           <div class="runtime-metric" data-runtime-content="confidence" title="Aggregate todo confidence"><div class="metric-label"><span>Confidence</span><strong id="confidence-value">—</strong></div><div class="metric-track"><i id="confidence-bar"></i></div></div>
           <div class="runtime-metric" data-runtime-content="cache" title="Session KV cache read hit rate"><div class="metric-label"><span>KV cache</span><strong id="cache-value">—</strong></div><div class="metric-track"><i id="cache-bar"></i></div></div>
