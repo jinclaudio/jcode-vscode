@@ -1103,12 +1103,17 @@ class JcodeChatProvider {
       path.join(home, ".config", "github-copilot", "hosts.json"),
       loadJcodeEnv().path,
     ].filter(Boolean);
-    const rows = candidates.map((file) => ({ file, exists: fs.existsSync(file) })).map((item) => ({
-      label: `${item.exists ? "$(check)" : "$(circle-slash)"} ${item.file}`,
-      description: item.exists ? "Found · values hidden" : "Not found",
-      detail: item.file.includes("sessions") ? "Jcode session directory" : "Credential/configuration path",
+    const rows = candidates.map((file) => ({ file, exists: fs.existsSync(file) })).filter((item) => item.exists && fs.statSync(item.file).isFile()).map((item) => ({
+      label: `$(file) ${item.file}`,
+      description: "Open file in VS Code · secret values may be visible",
+      detail: "Click to open",
+      file: item.file,
     }));
-    await vscode.window.showQuickPick(rows, { title: "Jcode credential and session files", placeHolder: "Paths only. Secret values are never displayed." });
+    const picked = await vscode.window.showQuickPick(rows, { title: "Jcode credential and session files", placeHolder: "Select a file to open it in VS Code." });
+    if (picked?.file) {
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(picked.file));
+      await vscode.window.showTextDocument(document, { preview: false });
+    }
   }
   async configureEnvSource() {
     const config = vscode.workspace.getConfiguration("jcode");
