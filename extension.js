@@ -944,6 +944,9 @@ class JcodeChatProvider {
         case "chooseModel":
           await this.showModelPicker();
           break;
+        case "envSettings":
+          await this.configureEnvSource();
+          break;
         case "envSessions":
           await this.showCredentialFiles();
           break;
@@ -1101,6 +1104,8 @@ class JcodeChatProvider {
       path.join(home, ".jcode", "sessions"),
       path.join(home, ".config", "jcode"),
       path.join(home, ".config", "github-copilot", "hosts.json"),
+      path.join(home, ".config", "jcode", "env"),
+      envFilePath(vscode.workspace.getConfiguration("jcode").get("defaultEnvPath", "~/.config/jcode/.env")),
       loadJcodeEnv().path,
     ].filter(Boolean);
     const rows = candidates.map((file) => ({ file, exists: fs.existsSync(file) })).filter((item) => item.exists && fs.statSync(item.file).isFile()).map((item) => ({
