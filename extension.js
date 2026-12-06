@@ -1095,11 +1095,13 @@ class JcodeChatProvider {
 
   async configureEnvSource() {
     const config = vscode.workspace.getConfiguration("jcode");
+    const defaultPath = envFilePath(config.get("defaultEnvPath", "~/.config/jcode/.env"));
+    const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ? path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, ".env") : "No workspace open";
     const choice = await vscode.window.showQuickPick([
-      { label: "Use current workspace .env", value: "local" },
-      { label: "Choose an env file…", value: "file" },
-      { label: "Use default env file", value: "default" },
-    ], { title: "Jcode environment source", placeHolder: `Currently loaded: ${loadJcodeEnv().path || "none"}` });
+      { label: "$(folder) Use current workspace .env", description: workspacePath, value: "local" },
+      { label: "$(file) Choose an env file…", description: "Pick any .env file", value: "file" },
+      { label: "$(gear) Use default env file", description: defaultPath, value: "default" },
+    ], { title: "Jcode environment source", placeHolder: `Currently loaded: ${loadJcodeEnv().path || "none"} · Default: ${defaultPath}` });
     if (!choice) return;
     if (choice.value === "file") {
       const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: "Use this env file", filters: { "Environment files": ["env"], "All files": ["*"] } });
