@@ -2250,6 +2250,7 @@ class JcodeChatProvider {
     }
     const sessionId = this.sessionId;
     if (sessionId !== previousSessionId) void this.openSessions(false);
+    await this.applySessionDefaults(client);
     let provider;
     let model;
     const toolInputs = new Map();
