@@ -54,6 +54,14 @@ const DEFAULT_MODELS = [
   "qwen3.6-plus",
   "minimax-m3",
 ];
+const PINNED_MODEL_ORDER = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gpt-5.4-mini",
+  "claude-sonnet-4-6",
+  "llama-3.3-70b-versatile",
+];
+const PINNED_PROVIDER_ORDER = ["Gemini", "OpenAI", "Anthropic", "Groq", "Copilot"];
 const CLIENT_NAME = "jcode-vscode/0.10.1";
 const BRIDGE_CONNECT_TIMEOUT_MS = 15000;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -749,7 +757,17 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
       picked: !current,
     },
   ];
+  const pinnedRank = (model) => {
+    const index = PINNED_MODEL_ORDER.indexOf(String(model || "").toLowerCase());
+    return index < 0 ? PINNED_MODEL_ORDER.length : index;
+  };
+  const providerRank = (provider) => {
+    const index = PINNED_PROVIDER_ORDER.findIndex((name) => name.toLowerCase() === String(provider || "").toLowerCase());
+    return index < 0 ? PINNED_PROVIDER_ORDER.length : index;
+  };
   const providerOrder = Array.from(groups.keys()).sort((a, b) => {
+    const rankDifference = providerRank(a) - providerRank(b);
+    if (rankDifference !== 0) return rankDifference;
     if (a === currentProvider) return -1;
     if (b === currentProvider) return 1;
     return a.localeCompare(b);
@@ -757,6 +775,8 @@ function buildModelQuickPickItems(models, routes, current, currentProvider, prov
   for (const provider of providerOrder) {
     items.push({ label: provider, kind: vscode.QuickPickItemKind.Separator });
     const providerRoutes = groups.get(provider).sort((a, b) => {
+      const rankDifference = pinnedRank(a.model) - pinnedRank(b.model);
+      if (rankDifference !== 0) return rankDifference;
       if (a.available !== b.available) return a.available === false ? 1 : -1;
       return String(a.model).localeCompare(String(b.model)) || String(a.api_method || "").localeCompare(String(b.api_method || ""));
     });
